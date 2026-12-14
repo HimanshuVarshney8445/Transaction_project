@@ -10,6 +10,12 @@ const app = express();
 app.use(cors({ origin: process.env.CLIENT_URL || "http://localhost:5173" }));
 app.use(express.json({ limit: "1mb" }));
 
+app.get("/", (req, res) => {
+  res.json({
+    message: "Shop Transaction SMS Notifier API is running"
+  });
+});
+
 app.get("/api/health", (req, res) => res.json({ status: "ok" }));
 app.use("/api/transactions", transactionRoutes);
 app.use("/api/settings", settingsRoutes);
