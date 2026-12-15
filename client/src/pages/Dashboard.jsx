@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import { ArrowDownRight, ArrowUpRight, IndianRupee, ReceiptText, Plus } from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, IndianRupee, Plus } from "lucide-react";
 import { Link } from "react-router-dom";
 import api from "../services/api";
 import Navbar from "../components/Navbar";
 import SummaryCard from "../components/SummaryCard";
-import TransactionTable from "../components/TransactionTable";
+import { formatCurrency } from "../utils/formatCurrency";
 
 export default function Dashboard({ shopName }) {
   const [summary, setSummary] = useState(null);
@@ -17,8 +17,6 @@ export default function Dashboard({ shopName }) {
       .catch((err) => setError(err.response?.data?.message || "Unable to load dashboard"))
       .finally(() => setLoading(false));
   }, []);
-
-  const money = (value) => `₹${Number(value || 0).toLocaleString("en-IN")}`;
 
   return (
     <div>
@@ -36,21 +34,10 @@ export default function Dashboard({ shopName }) {
         <div className="py-20 text-center text-sm text-slate-400">Loading dashboard...</div>
       ) : (
         <>
-          <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <SummaryCard title="Cash Received" value={money(summary?.received)} icon={ArrowDownRight} tone="green" note="Today's total" />
-            <SummaryCard title="Cash Paid" value={money(summary?.paid)} icon={ArrowUpRight} tone="red" note="Today's total" />
-            <SummaryCard title="Net Cash" value={money(summary?.net)} icon={IndianRupee} tone="blue" note="Received minus paid" />
-            <SummaryCard title="Transactions" value={summary?.count || 0} icon={ReceiptText} tone="slate" note="Recorded today" />
-          </section>
-          <section className="mt-6 rounded-2xl border border-slate-200 bg-white shadow-sm">
-            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-              <div>
-                <h2 className="font-bold text-slate-900">Recent Transactions</h2>
-                <p className="mt-0.5 text-xs text-slate-400">Latest shop activity</p>
-              </div>
-              <Link to="/history" className="text-sm font-bold text-slate-600 hover:text-slate-900">View all</Link>
-            </div>
-            <TransactionTable transactions={summary?.recent || []} compact />
+          <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            <SummaryCard title="Total Amount" value={formatCurrency(summary?.totalAmount)} icon={IndianRupee} tone="blue" note="Received minus paid" />
+            <SummaryCard title="This Month Received" value={formatCurrency(summary?.monthReceived)} icon={ArrowDownRight} tone="green" note="Current calendar month" />
+            <SummaryCard title="This Month Paid" value={formatCurrency(summary?.monthPaid)} icon={ArrowUpRight} tone="red" note="Current calendar month" />
           </section>
         </>
       )}

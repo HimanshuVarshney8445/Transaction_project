@@ -1,3 +1,5 @@
+import { formatCurrency } from "./formatCurrency";
+
 export function formatIndiaDate(date) {
   return new Intl.DateTimeFormat("en-IN", {
     day: "2-digit",
@@ -18,7 +20,7 @@ export function formatIndiaTime(date) {
 
 export function generateSMS(transaction) {
   const received = transaction.transactionType === "received";
-  return `${received ? "Cash Received" : "Cash Paid"}: ₹${Number(transaction.amount).toLocaleString("en-IN")}
-Total balance: ₹${Number(transaction.totalBalance).toLocaleString("en-IN")}
+  return `${received ? "Cash Received" : "Cash Paid"}: ${formatCurrency(transaction.amount)}
+Total balance: ${formatCurrency(transaction.totalBalance)}
 Date: ${formatIndiaDate(transaction.transactionDate)}`;
 }

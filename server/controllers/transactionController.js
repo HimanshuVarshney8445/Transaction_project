@@ -1,258 +1,259 @@
-const Transaction = require("../models/Transaction");
-const Settings = require("../models/Settings");
+const crypto = require("crypto");
+const mongoose = require("mongoose");
+const IdempotencyKey = require("../models/IdempotencyKey");
+const MonthlyHistory = require("../models/MonthlyHistory");
+const Summary = require("../models/Summary");
+const { normalizeAmount } = require("../utils/currency");
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+const ZERO = mongoose.Types.Decimal128.fromString("0.00");
 
-const getIstMonthStart = (monthOffset = 0) => {
+const currentIndiaMonth = () => {
   const indiaNow = new Date(Date.now() + IST_OFFSET_MS);
-  return new Date(
-    Date.UTC(indiaNow.getUTCFullYear(), indiaNow.getUTCMonth() + monthOffset, 1) - IST_OFFSET_MS
-  );
+  return { year: indiaNow.getUTCFullYear(), month: indiaNow.getUTCMonth() + 1 };
 };
 
-const ensureMonthlyRetention = async () => {
-  const cutoff = getIstMonthStart(-11);
-  let settings = await Settings.findOne();
-  if (!settings) settings = await Settings.create({});
+const closePastMonths = (scope, year, month) => MonthlyHistory.updateMany(
+  {
+    ...scope,
+    isClosed: false,
+    $or: [{ year: { $lt: year } }, { year, month: { $lt: month } }],
+  },
+  { $set: { isClosed: true } }
+);
 
-  const previousCutoff = settings.balanceRetentionCutoff;
-  if (!previousCutoff || previousCutoff.getTime() !== cutoff.getTime()) {
-    const expiredRange = { $lt: cutoff };
-    if (previousCutoff) expiredRange.$gte = previousCutoff;
-    const [expiredTotals] = await Transaction.aggregate([
-      { $match: { transactionDate: expiredRange } },
-      {
-        $group: {
-          _id: null,
-          received: {
-            $sum: { $cond: [{ $eq: ["$transactionType", "received"] }, "$amount", 0] },
-          },
-          paid: {
-            $sum: { $cond: [{ $eq: ["$transactionType", "paid"] }, "$amount", 0] },
-          },
-        },
-      },
-    ]);
+const createHttpError = (statusCode, message) => {
+  const error = new Error(message);
+  error.statusCode = statusCode;
+  return error;
+};
 
-    const updated = await Settings.updateOne(
-      { _id: settings._id, balanceRetentionCutoff: previousCutoff || null },
-      {
-        $inc: {
-          balanceCarryForward: (expiredTotals?.received || 0) - (expiredTotals?.paid || 0),
-        },
-        $set: { balanceRetentionCutoff: cutoff },
-      }
-    );
-    if (updated.matchedCount === 0) {
-      settings = await Settings.findById(settings._id);
-      if (!settings?.balanceRetentionCutoff || settings.balanceRetentionCutoff < cutoff) {
-        throw new Error("Unable to safely update the balance retention window");
-      }
-    }
+const decimalString = (value) => value?.toString() || "0.00";
+
+const getRecentCalendarMonths = (year, month) => {
+  const months = [];
+  for (let offset = 0; offset < 12; offset += 1) {
+    const date = new Date(Date.UTC(year, month - 1 - offset, 1));
+    months.push({ year: date.getUTCFullYear(), month: date.getUTCMonth() + 1 });
   }
-
-  await Transaction.deleteMany({ transactionDate: { $lt: cutoff } });
-  settings = await Settings.findById(settings._id);
-  return { settings, cutoff };
+  return months;
 };
 
-const getCurrentBalance = async (settings, cutoff) => {
-  const [activeTotals] = await Transaction.aggregate([
-    { $match: { transactionDate: { $gte: cutoff } } },
-    {
-      $group: {
-        _id: null,
-        received: {
-          $sum: { $cond: [{ $eq: ["$transactionType", "received"] }, "$amount", 0] },
-        },
-        paid: {
-          $sum: { $cond: [{ $eq: ["$transactionType", "paid"] }, "$amount", 0] },
-        },
-      },
-    },
-  ]);
-  return (settings.balanceCarryForward || 0) +
-    (activeTotals?.received || 0) - (activeTotals?.paid || 0);
+const runTransactionWithDuplicateRetry = async (operation) => {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const session = await mongoose.startSession();
+    try {
+      return await session.withTransaction(() => operation(session));
+    } catch (error) {
+      if (error.code !== 11000 || attempt === 2) throw error;
+    } finally {
+      await session.endSession();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+  }
+  throw new Error("Unable to apply transaction after retrying duplicate writes");
 };
 
-const istStartAndEnd = () => {
-  const now = new Date();
-  const ist = new Date(now.getTime() + (5.5 * 60 * 60 * 1000));
-  ist.setUTCHours(0, 0, 0, 0);
-  return {
-    start: new Date(ist.getTime() - (5.5 * 60 * 60 * 1000)),
-    end: new Date(ist.getTime() - (5.5 * 60 * 60 * 1000) + 24 * 60 * 60 * 1000),
-  };
-};
-
-const createTransaction = async (req, res, next) => {
+const getMonthlyHistory = async (req, res, next) => {
   try {
-    const { transactionType, amount } = req.body;
-    if (!["received", "paid"].includes(transactionType)) {
-      res.status(400);
-      throw new Error("Choose a valid transaction type");
-    }
-    if (!Number.isFinite(Number(amount)) || Number(amount) <= 0) {
-      res.status(400);
-      throw new Error("Amount must be greater than zero");
-    }
-    const { settings, cutoff } = await ensureMonthlyRetention();
-    const transaction = await Transaction.create({
-      transactionType,
-      amount: Number(amount),
-      transactionDate: new Date(),
+    const scope = { userId: req.user._id, shopId: req.user.shopId };
+    const { year, month } = currentIndiaMonth();
+    await closePastMonths(scope, year, month);
+    const recentMonths = getRecentCalendarMonths(year, month);
+    const firstMonth = recentMonths[recentMonths.length - 1];
+    const records = await MonthlyHistory.find({
+      ...scope,
+      $and: [
+        {
+          $or: [
+            { year: { $gt: firstMonth.year } },
+            { year: firstMonth.year, month: { $gte: firstMonth.month } },
+          ],
+        },
+        {
+          $or: [
+            { year: { $lt: year } },
+            { year, month: { $lte: month } },
+          ],
+        },
+      ],
+    }).lean();
+    const recordsByMonth = new Map(
+      records.map((item) => [`${item.year}-${item.month}`, item])
+    );
+
+    res.json({
+      months: recentMonths.map(({ year: monthYear, month: monthNumber }) => {
+        const item = recordsByMonth.get(`${monthYear}-${monthNumber}`);
+        return {
+          year: monthYear,
+          month: monthNumber,
+          totalReceived: decimalString(item?.totalReceived),
+          totalPaid: decimalString(item?.totalPaid),
+        };
+      }),
     });
-    const totalBalance = await getCurrentBalance(settings, cutoff);
-    res.status(201).json({ ...transaction.toObject(), totalBalance });
-  } catch (error) {
-    next(error);
-  }
-};
-
-const getTransactions = async (req, res, next) => {
-  try {
-    const page = Math.max(1, Number(req.query.page) || 1);
-    const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 10));
-    const search = String(req.query.search || "").trim();
-    const type = req.query.type;
-    const date = req.query.date;
-    const sort = req.query.sort === "oldest" ? 1 : -1;
-    const filter = {};
-    if (search) filter.personName = { $regex: search, $options: "i" };
-    if (["received", "paid"].includes(type)) filter.transactionType = type;
-    if (date) {
-      const selected = new Date(`${date}T00:00:00+05:30`);
-      if (!Number.isNaN(selected.getTime())) {
-        filter.transactionDate = { $gte: selected, $lt: new Date(selected.getTime() + 86400000) };
-      }
-    }
-    const [items, total] = await Promise.all([
-      Transaction.find(filter).sort({ transactionDate: sort }).skip((page - 1) * limit).limit(limit),
-      Transaction.countDocuments(filter),
-    ]);
-    res.json({ items, total, page, pages: Math.ceil(total / limit) });
-  } catch (error) {
-    next(error);
-  }
-};
-
-const getTransaction = async (req, res, next) => {
-  try {
-    const transaction = await Transaction.findById(req.params.id);
-    if (!transaction) {
-      res.status(404);
-      throw new Error("Transaction not found");
-    }
-    res.json(transaction);
-  } catch (error) {
-    next(error);
-  }
-};
-
-const updateSmsStatus = async (req, res, next) => {
-  try {
-    const allowed = ["not_started", "pending_confirmation", "marked_sent"];
-    if (!allowed.includes(req.body.smsStatus)) {
-      res.status(400);
-      throw new Error("Invalid SMS status");
-    }
-    const transaction = await Transaction.findByIdAndUpdate(
-      req.params.id,
-      { smsStatus: req.body.smsStatus },
-      { new: true, runValidators: true }
-    );
-    if (!transaction) {
-      res.status(404);
-      throw new Error("Transaction not found");
-    }
-    res.json(transaction);
-  } catch (error) {
-    next(error);
-  }
-};
-
-const deleteTransaction = async (req, res, next) => {
-  try {
-    const transaction = await Transaction.findByIdAndDelete(req.params.id);
-    if (!transaction) {
-      res.status(404);
-      throw new Error("Transaction not found");
-    }
-    res.status(204).send();
   } catch (error) {
     next(error);
   }
 };
 
 const getDashboardSummary = async (req, res, next) => {
+  const session = await mongoose.startSession();
   try {
-    await ensureMonthlyRetention();
-    const { start, end } = istStartAndEnd();
-    const transactions = await Transaction.find({ transactionDate: { $gte: start, $lt: end } });
-    const received = transactions
-      .filter((item) => item.transactionType === "received")
-      .reduce((sum, item) => sum + item.amount, 0);
-    const paid = transactions
-      .filter((item) => item.transactionType === "paid")
-      .reduce((sum, item) => sum + item.amount, 0);
-    const recent = await Transaction.find().sort({ transactionDate: -1 }).limit(8);
-    res.json({ received, paid, net: received - paid, count: transactions.length, recent });
+    const scope = { userId: req.user._id, shopId: req.user.shopId };
+    const { year, month } = currentIndiaMonth();
+    await closePastMonths(scope, year, month);
+
+    const summary = await session.withTransaction(async () => {
+      const totalAmount = await Summary.findOne({ ...scope, summaryType: "totalAmount" })
+        .select("amount")
+        .session(session)
+        .lean();
+      const currentMonth = await MonthlyHistory.findOne({ ...scope, year, month })
+        .session(session)
+        .lean();
+      return {
+        totalAmount: decimalString(totalAmount?.amount),
+        monthReceived: decimalString(currentMonth?.totalReceived),
+        monthPaid: decimalString(currentMonth?.totalPaid),
+      };
+    }, { readConcern: { level: "snapshot" } });
+    res.json(summary);
   } catch (error) {
     next(error);
+  } finally {
+    await session.endSession();
   }
 };
 
-const getMonthlySummary = async (req, res, next) => {
+const createTransaction = async (req, res, next) => {
   try {
-    const { cutoff } = await ensureMonthlyRetention();
-    const end = getIstMonthStart(1);
-    const totals = await Transaction.aggregate([
-      { $match: { transactionDate: { $gte: cutoff, $lt: end } } },
-      {
-        $group: {
-          _id: {
-            $dateToString: {
-              format: "%Y-%m",
-              date: "$transactionDate",
-              timezone: "Asia/Kolkata",
-            },
-          },
-          received: {
-            $sum: { $cond: [{ $eq: ["$transactionType", "received"] }, "$amount", 0] },
-          },
-          paid: {
-            $sum: { $cond: [{ $eq: ["$transactionType", "paid"] }, "$amount", 0] },
-          },
-        },
-      },
-    ]);
-    const totalsByMonth = new Map(totals.map((entry) => [entry._id, entry]));
-    const months = [];
-    for (let offset = -11; offset <= 0; offset += 1) {
-      const monthDate = new Date(Date.now() + IST_OFFSET_MS);
-      monthDate.setUTCDate(1);
-      monthDate.setUTCHours(0, 0, 0, 0);
-      monthDate.setUTCMonth(monthDate.getUTCMonth() + offset);
-      const month = `${monthDate.getUTCFullYear()}-${String(monthDate.getUTCMonth() + 1).padStart(2, "0")}`;
-      const total = totalsByMonth.get(month);
-      months.push({
-        month,
-        received: total?.received || 0,
-        paid: total?.paid || 0,
-      });
+    const body = req.body || {};
+    const { transactionType } = body;
+    if (!["received", "paid"].includes(transactionType)) {
+      throw createHttpError(400, "Choose a valid transaction type");
     }
-    res.json({ months: months.reverse() });
+
+    let amount;
+    try {
+      amount = normalizeAmount(body.amount);
+    } catch (error) {
+      throw createHttpError(400, error.message);
+    }
+
+    const key = String(req.get("Idempotency-Key") || "").trim();
+    if (key.length < 16 || key.length > 128) {
+      throw createHttpError(400, "A valid Idempotency-Key header is required");
+    }
+    const requestHash = crypto
+      .createHash("sha256")
+      .update(`${transactionType}:${amount.string}`)
+      .digest("hex");
+    const scope = { userId: req.user._id, shopId: req.user.shopId };
+    const { year, month } = currentIndiaMonth();
+    const received = transactionType === "received";
+    const signedAmount = received
+      ? amount.decimal
+      : mongoose.Types.Decimal128.fromString(`-${amount.string}`);
+    const transactionDate = new Date();
+    const result = await runTransactionWithDuplicateRetry(async (session) => {
+      const priorSubmission = await IdempotencyKey.findOne({ ...scope, key }).session(session);
+      if (priorSubmission) {
+        if (priorSubmission.requestHash !== requestHash) {
+          throw createHttpError(409, "This idempotency key was already used for a different amount");
+        }
+        return { duplicate: true };
+      }
+
+      await MonthlyHistory.updateMany(
+        {
+          ...scope,
+          isClosed: false,
+          $or: [{ year: { $lt: year } }, { year, month: { $lt: month } }],
+        },
+        { $set: { isClosed: true } },
+        { session }
+      );
+
+      const currentHistory = await MonthlyHistory.findOne({ ...scope, year, month }).session(session);
+      if (currentHistory?.isClosed) {
+        throw createHttpError(409, "The current month's record is closed and cannot be changed");
+      }
+
+      const summaryUpdates = [
+        {
+          summaryType: "totalAmount",
+          amount: signedAmount,
+        },
+        {
+          summaryType: "totalReceived",
+          amount: received ? amount.decimal : ZERO,
+        },
+        {
+          summaryType: "totalPaid",
+          amount: received ? ZERO : amount.decimal,
+        },
+      ];
+      let totalBalance = "0.00";
+      for (const update of summaryUpdates) {
+        const summary = await Summary.findOneAndUpdate(
+          { ...scope, summaryType: update.summaryType },
+          {
+            $inc: { amount: update.amount },
+            $setOnInsert: { ...scope, summaryType: update.summaryType },
+          },
+          { new: true, upsert: true, session, setDefaultsOnInsert: true }
+        );
+        if (update.summaryType === "totalAmount") {
+          totalBalance = decimalString(summary.amount);
+        }
+      }
+
+      const historyIncrement = {
+        totalReceived: received ? amount.decimal : ZERO,
+        totalPaid: received ? ZERO : amount.decimal,
+        netAmount: signedAmount,
+      };
+      await MonthlyHistory.findOneAndUpdate(
+        { ...scope, year, month, isClosed: false },
+        {
+          $inc: historyIncrement,
+          $setOnInsert: { ...scope, year, month, isClosed: false },
+        },
+        { new: true, upsert: true, session, setDefaultsOnInsert: true }
+      );
+
+      await IdempotencyKey.create(
+        [{ ...scope, key, requestHash }],
+        { session }
+      );
+
+      return {
+        transactionType,
+        amount: amount.string,
+        transactionDate,
+        totalBalance,
+        duplicate: false,
+      };
+    });
+
+    res.status(result.duplicate ? 200 : 201).json(result);
   } catch (error) {
+    if (
+      error.code === 20 ||
+      String(error.message).includes("Transaction numbers are only allowed")
+    ) {
+      error.statusCode = 503;
+      error.message = "MongoDB transactions are required; configure MongoDB as a replica set";
+    }
     next(error);
   }
 };
 
 module.exports = {
   createTransaction,
-  getTransactions,
-  getTransaction,
-  updateSmsStatus,
-  deleteTransaction,
   getDashboardSummary,
-  getMonthlySummary,
+  getMonthlyHistory,
+  getRecentCalendarMonths,
 };

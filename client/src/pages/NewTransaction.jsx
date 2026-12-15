@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, RotateCcw } from "lucide-react";
 import api from "../services/api";
 import Navbar from "../components/Navbar";
@@ -18,9 +18,12 @@ export default function NewTransaction({ shopName }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const submissionKey = useRef(null);
 
   useEffect(() => {
-    api.get("/settings").then(({ data }) => setOwnerPhone(data.ownerPhone || "")).catch(() => {});
+    api.get("/settings")
+      .then(({ data }) => setOwnerPhone(data.ownerPhone || ""))
+      .catch((err) => setError(err.response?.data?.message || "Unable to load SMS settings"));
   }, []);
 
   const update = (field, value) => setForm((current) => ({ ...current, [field]: value }));
@@ -35,10 +38,22 @@ export default function NewTransaction({ shopName }) {
     }
     setLoading(true);
     try {
-      const { data } = await api.post("/transactions", { ...form, amount: Number(form.amount) });
+      if (!submissionKey.current) submissionKey.current = crypto.randomUUID();
+      const { data } = await api.post(
+        "/transactions",
+        { transactionType: form.transactionType, amount: Number(form.amount) },
+        { headers: { "Idempotency-Key": submissionKey.current } }
+      );
+      if (data.duplicate) {
+        submissionKey.current = null;
+        setForm(initialForm);
+        setNotice("This submission was already processed. No additional amount was added.");
+        return;
+      }
       setSaved(data);
       setMessage(generateSMS(data));
-      setNotice("Transaction saved. Review the SMS before opening it.");
+      submissionKey.current = null;
+      setNotice("Monthly totals updated. Review the SMS before opening it.");
     } catch (err) {
       setError(err.response?.data?.message || "Unable to save transaction");
     } finally {
@@ -48,24 +63,9 @@ export default function NewTransaction({ shopName }) {
 
   const sendSMS = async () => {
     if (!ownerPhone || !saved) return;
-    try {
-      await api.patch(`/transactions/${saved._id}/sms-status`, { smsStatus: "pending_confirmation" });
-      setSaved((current) => ({ ...current, smsStatus: "pending_confirmation" }));
-      const smsUrl = `sms:${ownerPhone}?body=${encodeURIComponent(message)}`;
-      window.location.href = smsUrl;
-    } catch (err) {
-      setError(err.response?.data?.message || "Unable to update SMS status");
-    }
-  };
-
-  const markSent = async () => {
-    try {
-      await api.patch(`/transactions/${saved._id}/sms-status`, { smsStatus: "marked_sent" });
-      setSaved((current) => ({ ...current, smsStatus: "marked_sent" }));
-      setNotice("Marked sent manually. This does not verify delivery.");
-    } catch (err) {
-      setError(err.response?.data?.message || "Unable to update SMS status");
-    }
+    const smsUrl = `sms:${ownerPhone}?body=${encodeURIComponent(message)}`;
+    window.location.href = smsUrl;
+    setNotice("SMS app opened. Delivery is not tracked by this aggregate ledger.");
   };
 
   const reset = () => {
@@ -74,6 +74,7 @@ export default function NewTransaction({ shopName }) {
     setMessage("");
     setNotice("");
     setError("");
+    submissionKey.current = null;
   };
 
   return (
@@ -121,8 +122,6 @@ export default function NewTransaction({ shopName }) {
           message={message}
           onMessageChange={setMessage}
           onSend={sendSMS}
-          onMarkSent={markSent}
-          transactionId={saved?._id}
         />
       </div>
     </div>

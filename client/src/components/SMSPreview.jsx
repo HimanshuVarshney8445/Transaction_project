@@ -1,6 +1,6 @@
 import { MessageSquareText, Send } from "lucide-react";
 
-export default function SMSPreview({ ownerPhone, message, onMessageChange, onSend, onMarkSent, transactionId }) {
+export default function SMSPreview({ ownerPhone, message, onMessageChange, onSend }) {
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="mb-4 flex items-center gap-3">
@@ -26,17 +26,8 @@ export default function SMSPreview({ ownerPhone, message, onMessageChange, onSen
       >
         <Send size={17} /> Send SMS
       </button>
-      {transactionId && (
-        <button
-          type="button"
-          onClick={onMarkSent}
-          className="mt-3 w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-bold text-slate-700 hover:bg-slate-50"
-        >
-          Mark as sent manually
-        </button>
-      )}
       <p className="mt-3 text-xs leading-5 text-slate-500">
-        Opening SMS does not confirm delivery. Manual confirmation does not verify actual delivery.
+        Opening SMS does not confirm delivery. Delivery status is not stored.
       </p>
     </section>
   );

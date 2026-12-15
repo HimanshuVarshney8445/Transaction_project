@@ -1,11 +1,12 @@
 const express = require("express");
-const router = express.Router();
 const controller = require("../controllers/transactionController");
+const { requireAuth } = require("../middleware/authMiddleware");
 
+const router = express.Router();
+
+router.use(requireAuth);
 router.get("/dashboard/summary", controller.getDashboardSummary);
-router.get("/monthly-summary", controller.getMonthlySummary);
-router.route("/").post(controller.createTransaction).get(controller.getTransactions);
-router.route("/:id").get(controller.getTransaction).delete(controller.deleteTransaction);
-router.patch("/:id/sms-status", controller.updateSmsStatus);
+router.get("/monthly-summary", controller.getMonthlyHistory);
+router.post("/", controller.createTransaction);
 
 module.exports = router;

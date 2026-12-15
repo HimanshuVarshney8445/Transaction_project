@@ -4,8 +4,11 @@ const digitsOnlyPhone = (phone) => String(phone || "").replace(/\D/g, "");
 
 const getSettings = async (req, res, next) => {
   try {
-    let settings = await Settings.findOne();
-    if (!settings) settings = await Settings.create({});
+    const settings = await Settings.findById(req.user.shopId);
+    if (!settings) {
+      res.status(404);
+      throw new Error("Shop settings were not found");
+    }
     res.json(settings);
   } catch (error) {
     next(error);
@@ -25,8 +28,11 @@ const updateSettings = async (req, res, next) => {
       throw new Error("Shop name is required");
     }
 
-    let settings = await Settings.findOne();
-    if (!settings) settings = new Settings();
+    const settings = await Settings.findById(req.user.shopId);
+    if (!settings) {
+      res.status(404);
+      throw new Error("Shop settings were not found");
+    }
     if (shopName !== undefined) settings.shopName = String(shopName).trim();
     settings.ownerPhone = phoneDigits;
     if (smsTemplate !== undefined) settings.smsTemplate = String(smsTemplate).trim();

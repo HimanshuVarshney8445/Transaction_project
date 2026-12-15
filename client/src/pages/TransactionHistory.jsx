@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import api from "../services/api";
 import Navbar from "../components/Navbar";
+import { formatCurrency } from "../utils/formatCurrency";
 
 export default function TransactionHistory({ shopName }) {
   const [months, setMonths] = useState([]);
@@ -14,12 +15,11 @@ export default function TransactionHistory({ shopName }) {
       .finally(() => setLoading(false));
   }, []);
 
-  const money = (amount) => `₹${Number(amount || 0).toLocaleString("en-IN")}`;
-  const formatMonth = (value) => new Intl.DateTimeFormat("en-IN", {
+  const formatMonth = (year, month) => new Intl.DateTimeFormat("en-IN", {
     month: "long",
     year: "numeric",
     timeZone: "Asia/Kolkata",
-  }).format(new Date(`${value}-01T00:00:00+05:30`));
+  }).format(new Date(`${year}-${String(month).padStart(2, "0")}-01T00:00:00+05:30`));
 
   return (
     <div>
@@ -28,7 +28,7 @@ export default function TransactionHistory({ shopName }) {
       <section className="rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="border-b border-slate-200 px-5 py-4">
           <h2 className="font-bold text-slate-900">Monthly Totals</h2>
-          <p className="mt-1 text-xs text-slate-500">Showing the latest 12 calendar months. Older transaction records are deleted.</p>
+          <p className="mt-1 text-xs text-slate-500">Permanent monthly summaries for this shop.</p>
         </div>
         {loading ? (
           <div className="py-16 text-center text-sm text-slate-400">Loading monthly totals...</div>
@@ -38,18 +38,21 @@ export default function TransactionHistory({ shopName }) {
               <thead>
                 <tr className="border-b border-slate-200 text-xs font-bold uppercase tracking-wide text-slate-400">
                   <th className="px-5 py-3">Month</th>
-                  <th className="px-5 py-3 text-right">Money In</th>
-                  <th className="px-5 py-3 text-right">Money Out</th>
+                  <th className="px-5 py-3 text-right">Total Received</th>
+                  <th className="px-5 py-3 text-right">Total Paid</th>
                 </tr>
               </thead>
               <tbody>
                 {months.map((month) => (
-                  <tr key={month.month} className="border-b border-slate-100 last:border-0">
-                    <td className="px-5 py-4 font-semibold text-slate-800">{formatMonth(month.month)}</td>
-                    <td className="px-5 py-4 text-right font-bold text-emerald-600">{money(month.received)}</td>
-                    <td className="px-5 py-4 text-right font-bold text-red-600">{money(month.paid)}</td>
+                  <tr key={`${month.year}-${month.month}`} className="border-b border-slate-100 last:border-0">
+                    <td className="px-5 py-4 font-semibold text-slate-800">{formatMonth(month.year, month.month)}</td>
+                    <td className="px-5 py-4 text-right font-bold text-emerald-600">{formatCurrency(month.totalReceived)}</td>
+                    <td className="px-5 py-4 text-right font-bold text-red-600">{formatCurrency(month.totalPaid)}</td>
                   </tr>
                 ))}
+                {!months.length && (
+                  <tr><td colSpan="3" className="px-5 py-12 text-center text-sm text-slate-500">No monthly history yet.</td></tr>
+                )}
               </tbody>
             </table>
           </div>
