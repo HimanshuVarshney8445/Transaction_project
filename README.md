@@ -25,3 +25,5 @@ Requirements: Node.js and MongoDB.
    ```
 
 Open `http://localhost:5173`.
+
+Transaction history shows monthly money-in and money-out totals for the current month and the previous 11 calendar months. When the dashboard or history is next loaded, or a transaction is next submitted after the window advances, older transaction records are permanently deleted; their net amount is carried forward into the balance used in SMS messages.

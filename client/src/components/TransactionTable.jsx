@@ -12,13 +12,11 @@ export default function TransactionTable({ transactions, onDelete, compact = fal
   }
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[760px] text-left">
+      <table className="w-full min-w-[620px] text-left">
         <thead>
           <tr className="border-b border-slate-200 text-xs font-bold uppercase tracking-wide text-slate-400">
             <th className="px-5 py-3">Transaction</th>
             {!compact && <th className="px-5 py-3">ID</th>}
-            <th className="px-5 py-3">Person</th>
-            {!compact && <th className="px-5 py-3">Description</th>}
             <th className="px-5 py-3 text-right">Amount</th>
             <th className="px-5 py-3">Date & Time</th>
             <th className="px-5 py-3">SMS</th>
@@ -42,8 +40,6 @@ export default function TransactionTable({ transactions, onDelete, compact = fal
                   </span>
                 </td>
                 {!compact && <td className="px-5 py-4 font-mono text-xs text-slate-400">{item._id.slice(-8)}</td>}
-                <td className="px-5 py-4 font-semibold text-slate-800">{item.personName}</td>
-                {!compact && <td className="max-w-xs truncate px-5 py-4 text-sm text-slate-500">{item.description}</td>}
                 <td className={`px-5 py-4 text-right font-bold ${item.transactionType === "received" ? "text-emerald-600" : "text-red-600"}`}>
                   {item.transactionType === "received" ? "+" : "-"}₹{Number(item.amount).toLocaleString("en-IN")}
                 </td>

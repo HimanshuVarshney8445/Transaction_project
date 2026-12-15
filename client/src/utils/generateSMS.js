@@ -19,8 +19,6 @@ export function formatIndiaTime(date) {
 export function generateSMS(transaction) {
   const received = transaction.transactionType === "received";
   return `${received ? "Cash Received" : "Cash Paid"}: ₹${Number(transaction.amount).toLocaleString("en-IN")}
-${received ? "Customer" : "Paid To"}: ${transaction.personName}
-Description: ${transaction.description}
-Date: ${formatIndiaDate(transaction.transactionDate)}
-Time: ${formatIndiaTime(transaction.transactionDate)}`;
+Total balance: ₹${Number(transaction.totalBalance).toLocaleString("en-IN")}
+Date: ${formatIndiaDate(transaction.transactionDate)}`;
 }

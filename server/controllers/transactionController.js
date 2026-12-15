@@ -1,4 +1,79 @@
 const Transaction = require("../models/Transaction");
+const Settings = require("../models/Settings");
+
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+
+const getIstMonthStart = (monthOffset = 0) => {
+  const indiaNow = new Date(Date.now() + IST_OFFSET_MS);
+  return new Date(
+    Date.UTC(indiaNow.getUTCFullYear(), indiaNow.getUTCMonth() + monthOffset, 1) - IST_OFFSET_MS
+  );
+};
+
+const ensureMonthlyRetention = async () => {
+  const cutoff = getIstMonthStart(-11);
+  let settings = await Settings.findOne();
+  if (!settings) settings = await Settings.create({});
+
+  const previousCutoff = settings.balanceRetentionCutoff;
+  if (!previousCutoff || previousCutoff.getTime() !== cutoff.getTime()) {
+    const expiredRange = { $lt: cutoff };
+    if (previousCutoff) expiredRange.$gte = previousCutoff;
+    const [expiredTotals] = await Transaction.aggregate([
+      { $match: { transactionDate: expiredRange } },
+      {
+        $group: {
+          _id: null,
+          received: {
+            $sum: { $cond: [{ $eq: ["$transactionType", "received"] }, "$amount", 0] },
+          },
+          paid: {
+            $sum: { $cond: [{ $eq: ["$transactionType", "paid"] }, "$amount", 0] },
+          },
+        },
+      },
+    ]);
+
+    const updated = await Settings.updateOne(
+      { _id: settings._id, balanceRetentionCutoff: previousCutoff || null },
+      {
+        $inc: {
+          balanceCarryForward: (expiredTotals?.received || 0) - (expiredTotals?.paid || 0),
+        },
+        $set: { balanceRetentionCutoff: cutoff },
+      }
+    );
+    if (updated.matchedCount === 0) {
+      settings = await Settings.findById(settings._id);
+      if (!settings?.balanceRetentionCutoff || settings.balanceRetentionCutoff < cutoff) {
+        throw new Error("Unable to safely update the balance retention window");
+      }
+    }
+  }
+
+  await Transaction.deleteMany({ transactionDate: { $lt: cutoff } });
+  settings = await Settings.findById(settings._id);
+  return { settings, cutoff };
+};
+
+const getCurrentBalance = async (settings, cutoff) => {
+  const [activeTotals] = await Transaction.aggregate([
+    { $match: { transactionDate: { $gte: cutoff } } },
+    {
+      $group: {
+        _id: null,
+        received: {
+          $sum: { $cond: [{ $eq: ["$transactionType", "received"] }, "$amount", 0] },
+        },
+        paid: {
+          $sum: { $cond: [{ $eq: ["$transactionType", "paid"] }, "$amount", 0] },
+        },
+      },
+    },
+  ]);
+  return (settings.balanceCarryForward || 0) +
+    (activeTotals?.received || 0) - (activeTotals?.paid || 0);
+};
 
 const istStartAndEnd = () => {
   const now = new Date();
@@ -12,28 +87,23 @@ const istStartAndEnd = () => {
 
 const createTransaction = async (req, res, next) => {
   try {
-    const { transactionType, personName, amount, description, recordedBy } = req.body;
+    const { transactionType, amount } = req.body;
     if (!["received", "paid"].includes(transactionType)) {
       res.status(400);
       throw new Error("Choose a valid transaction type");
-    }
-    if (!personName?.trim() || !description?.trim()) {
-      res.status(400);
-      throw new Error("Name and description are required");
     }
     if (!Number.isFinite(Number(amount)) || Number(amount) <= 0) {
       res.status(400);
       throw new Error("Amount must be greater than zero");
     }
+    const { settings, cutoff } = await ensureMonthlyRetention();
     const transaction = await Transaction.create({
       transactionType,
-      personName: personName.trim(),
       amount: Number(amount),
-      description: description.trim(),
-      recordedBy: recordedBy?.trim() || "",
       transactionDate: new Date(),
     });
-    res.status(201).json(transaction);
+    const totalBalance = await getCurrentBalance(settings, cutoff);
+    res.status(201).json({ ...transaction.toObject(), totalBalance });
   } catch (error) {
     next(error);
   }
@@ -116,6 +186,7 @@ const deleteTransaction = async (req, res, next) => {
 
 const getDashboardSummary = async (req, res, next) => {
   try {
+    await ensureMonthlyRetention();
     const { start, end } = istStartAndEnd();
     const transactions = await Transaction.find({ transactionDate: { $gte: start, $lt: end } });
     const received = transactions
@@ -131,6 +202,51 @@ const getDashboardSummary = async (req, res, next) => {
   }
 };
 
+const getMonthlySummary = async (req, res, next) => {
+  try {
+    const { cutoff } = await ensureMonthlyRetention();
+    const end = getIstMonthStart(1);
+    const totals = await Transaction.aggregate([
+      { $match: { transactionDate: { $gte: cutoff, $lt: end } } },
+      {
+        $group: {
+          _id: {
+            $dateToString: {
+              format: "%Y-%m",
+              date: "$transactionDate",
+              timezone: "Asia/Kolkata",
+            },
+          },
+          received: {
+            $sum: { $cond: [{ $eq: ["$transactionType", "received"] }, "$amount", 0] },
+          },
+          paid: {
+            $sum: { $cond: [{ $eq: ["$transactionType", "paid"] }, "$amount", 0] },
+          },
+        },
+      },
+    ]);
+    const totalsByMonth = new Map(totals.map((entry) => [entry._id, entry]));
+    const months = [];
+    for (let offset = -11; offset <= 0; offset += 1) {
+      const monthDate = new Date(Date.now() + IST_OFFSET_MS);
+      monthDate.setUTCDate(1);
+      monthDate.setUTCHours(0, 0, 0, 0);
+      monthDate.setUTCMonth(monthDate.getUTCMonth() + offset);
+      const month = `${monthDate.getUTCFullYear()}-${String(monthDate.getUTCMonth() + 1).padStart(2, "0")}`;
+      const total = totalsByMonth.get(month);
+      months.push({
+        month,
+        received: total?.received || 0,
+        paid: total?.paid || 0,
+      });
+    }
+    res.json({ months: months.reverse() });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   createTransaction,
   getTransactions,
@@ -138,4 +254,5 @@ module.exports = {
   updateSmsStatus,
   deleteTransaction,
   getDashboardSummary,
+  getMonthlySummary,
 };

@@ -7,10 +7,7 @@ import { generateSMS } from "../utils/generateSMS";
 
 const initialForm = {
   transactionType: "received",
-  personName: "",
   amount: "",
-  description: "",
-  recordedBy: "",
 };
 
 export default function NewTransaction({ shopName }) {
@@ -32,10 +29,6 @@ export default function NewTransaction({ shopName }) {
     event.preventDefault();
     setError("");
     setNotice("");
-    if (!form.personName.trim() || !form.description.trim()) {
-      setError("Name and description are required.");
-      return;
-    }
     if (!form.amount || Number(form.amount) <= 0) {
       setError("Amount must be greater than zero.");
       return;
@@ -105,26 +98,12 @@ export default function NewTransaction({ shopName }) {
               ))}
             </div>
           </fieldset>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <label className="text-sm font-bold text-slate-700">
-              Customer / Person Name
-              <input value={form.personName} onChange={(e) => update("personName", e.target.value)} placeholder="Enter name" className="mt-2 w-full rounded-xl border border-slate-200 px-3.5 py-3 font-normal outline-none focus:border-slate-400" />
-            </label>
-            <label className="text-sm font-bold text-slate-700">
-              Amount (INR)
-              <div className="relative mt-2">
-                <span className="absolute left-3.5 top-3 text-slate-400">₹</span>
-                <input type="number" min="0.01" step="0.01" value={form.amount} onChange={(e) => update("amount", e.target.value)} placeholder="0.00" className="w-full rounded-xl border border-slate-200 py-3 pl-8 pr-3.5 font-normal outline-none focus:border-slate-400" />
-              </div>
-            </label>
-          </div>
-          <label className="mt-4 block text-sm font-bold text-slate-700">
-            Description / Purpose
-            <textarea value={form.description} onChange={(e) => update("description", e.target.value)} rows={3} placeholder="What was this transaction for?" className="mt-2 w-full resize-none rounded-xl border border-slate-200 px-3.5 py-3 font-normal outline-none focus:border-slate-400" />
-          </label>
-          <label className="mt-4 block text-sm font-bold text-slate-700">
-            Recorded By <span className="font-normal text-slate-400">(optional)</span>
-            <input value={form.recordedBy} onChange={(e) => update("recordedBy", e.target.value)} placeholder="Employee name" className="mt-2 w-full rounded-xl border border-slate-200 px-3.5 py-3 font-normal outline-none focus:border-slate-400" />
+          <label className="block text-sm font-bold text-slate-700">
+            Amount (INR)
+            <div className="relative mt-2">
+              <span className="absolute left-3.5 top-3 text-slate-400">₹</span>
+              <input type="number" min="0.01" step="0.01" value={form.amount} onChange={(e) => update("amount", e.target.value)} placeholder="0.00" className="w-full rounded-xl border border-slate-200 py-3 pl-8 pr-3.5 font-normal outline-none focus:border-slate-400" />
+            </div>
           </label>
           <div className="mt-6 flex gap-3">
             <button type="submit" disabled={loading} className="rounded-xl bg-slate-900 px-5 py-3 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-60">

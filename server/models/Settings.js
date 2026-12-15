@@ -5,6 +5,8 @@ const settingsSchema = new mongoose.Schema(
     shopName: { type: String, trim: true, default: "My Shop", maxlength: 100 },
     ownerPhone: { type: String, trim: true, default: "" },
     smsTemplate: { type: String, trim: true, default: "", maxlength: 500 },
+    balanceCarryForward: { type: Number, default: 0 },
+    balanceRetentionCutoff: { type: Date, default: null },
   },
   { timestamps: true }
 );
